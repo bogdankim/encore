@@ -9,3 +9,4 @@ tools/snap/out/
 .DS_Store
 tools/snap/fonts/*.ttf
 *.log
+__pycache__/
