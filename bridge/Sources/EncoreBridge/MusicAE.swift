@@ -262,7 +262,9 @@ final class MusicAE: @unchecked Sendable {
   func selectAirPlay(ids: [Int32]) throws {
     let l = NSAppleEventDescriptor.list()
     for (i, id) in ids.enumerated() { l.insert(element(fcc("cAPD"), form: fcc("ID  "), NSAppleEventDescriptor(int32: id)), at: i + 1) }
-    try set(prop(fcc("pAPD")), to: l)
+    // Music answers only once it has reached the device. A HomePod on a slow
+    // network takes longer than the usual timeout.
+    try send(fcc("core"), fcc("setd"), direct: prop(fcc("pAPD")), params: [fcc("data"): l], timeout: 8)
   }
 }
 

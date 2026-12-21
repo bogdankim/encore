@@ -40,8 +40,14 @@ enum PlayerHandlers {
     }
     command("player.pause", launches: false) { _ in try monitor.transport(.pause) }
     command("player.play") { _ in try monitor.transport(.play) }
-    command("player.next") { _ in try music.nextTrack() }
-    command("player.previous") { _ in try music.previousTrack() }
+    command("player.next") { _ in
+      try music.nextTrack()
+      monitor.watchStart()
+    }
+    command("player.previous") { _ in
+      try music.previousTrack()
+      monitor.watchStart()
+    }
 
     command("player.seek") { p in
       try music.seek(to: max(0, try p.double("seconds")))

@@ -2,9 +2,10 @@ import AppKit
 import CoreAudio
 import Foundation
 
-/// Reconnects AirPlay when Music falls back to the Mac's speakers while an
-/// AirPlay device stays selected. `StaleRouteDetector` has the reasoning and
-/// the thresholds; this class gathers its readings and runs the reconnect.
+/// Reconnects AirPlay when Music falls back to the Mac's speakers, either while
+/// an AirPlay device stays selected (`StaleRouteDetector`) or after Music dropped
+/// the device while idle (`DroppedRouteDetector`). They have the reasoning and
+/// the thresholds; this class gathers their readings and runs the reconnect.
 ///
 /// Readings come when something could have changed: CoreAudio listeners on
 /// Music's process object (running output, its devices) and on the process
@@ -25,6 +26,9 @@ final class AirPlayRepairer: @unchecked Sendable {
   /// How long Music's local output may take to stop after the reconnect.
   static let verifyFor: TimeInterval = 5
   static let verifyEvery: TimeInterval = 0.5
+  /// Music says "playing" a moment before its local output starts, so silence on
+  /// the Mac only means AirPlay is playing once it has lasted this long.
+  static let startupFor: TimeInterval = 5
   /// The poll while Music plays.
   static let pollEvery: TimeInterval = 30
   /// Readings after a wake or an unlock, in seconds: the route usually breaks
@@ -38,7 +42,9 @@ final class AirPlayRepairer: @unchecked Sendable {
   private let enabled: Bool
 
   private var detector = StaleRouteDetector()
+  private var dropped = DroppedRouteDetector()
   private var playerState = "stopped"
+  private var playingSince: TimeInterval = 0
   private var track: String?
   private var reconnecting = false
   private var pending: DispatchWorkItem?
@@ -92,11 +98,26 @@ final class AirPlayRepairer: @unchecked Sendable {
     self.track = track
     setPolling(state == "playing")
     if state == "playing" || wasPlaying { schedule(after: 0.5, "player \(state)") }
+    if state == "playing", !wasPlaying {
+      playingSince = Self.now()
+      queue.asyncAfter(deadline: .now() + Self.startupFor + 0.5) { [weak self] in self?.check("player playing") }
+    }
+  }
+
+  /// encore selected `devices`.
+  func chose(_ devices: [MusicAE.AirPlayEntry]) {
+    dropped.chose(devices.map(\.device), at: Self.now())
+  }
+
+  /// Music's list reads like this.
+  func saw(_ devices: [MusicAE.AirPlayEntry]) {
+    dropped.saw(devices.filter(\.selected).map(\.device), at: Self.now())
   }
 
   /// The AirPlay selection changed (ours, the user's in encore, or seen in Music).
-  func routeChanged() {
+  func routeChanged(_ devices: [MusicAE.AirPlayEntry]) {
     guard !reconnecting else { return }
+    saw(devices)
     schedule(after: 1, "AirPlay selection changed")
   }
 
@@ -155,7 +176,22 @@ final class AirPlayRepairer: @unchecked Sendable {
         return
       }
       obs.playing = playerState == "playing"
-      obs.selected = all.filter(\.selected).map { .init(pid: $0.pid, name: $0.name, kind: $0.kind) }
+      obs.selected = all.filter(\.selected).map(\.device)
+      // Nothing else reads the list while the picker is closed, so this is what
+      // keeps the output name in the player bar true.
+      watcher.observed(all)
+    } else if playerState == "playing", audio.pid != 0, obs.now - playingSince >= Self.startupFor {
+      dropped.streaming(at: obs.now)
+    }
+    if obs.playing {
+      dropped.saw(obs.selected, at: obs.now)
+      let verdict = dropped.playsLocally(selected: obs.selected, onSpeakers: Self.onBuiltInSpeakers(), at: obs.now)
+      if case .restore(let devices) = verdict {
+        lastLogged = ""
+        log("\(why): \(audio.summary); Music dropped \(names(devices)) while idle")
+        restore(devices, in: all)
+        return
+      }
     }
     let verdict = detector.evaluate(obs)
     let selected = obs.selected.map { "\($0.name) (\($0.kind))" }.joined(separator: ", ")
@@ -220,6 +256,36 @@ final class AirPlayRepairer: @unchecked Sendable {
     verify(names, until: Self.now() + Self.verifyFor, quiet: 0)
   }
 
+  /// Selects devices that Music dropped again, then watches its local output stop.
+  private func restore(_ devices: [StaleRouteDetector.Device], in all: [MusicAE.AirPlayEntry]) {
+    let names = devices.map(\.name)
+    guard enabled else {
+      log("would select \(names.joined(separator: ", ")) again but auto-reconnect is off")
+      return
+    }
+    let found = devices.compactMap { d in all.first { !$0.pid.isEmpty && $0.pid == d.pid && $0.available } }
+    guard found.count == devices.count else {
+      log("can't select \(names.joined(separator: ", ")) again: not available")
+      finish(names, ok: false)
+      return
+    }
+    reconnecting = true
+    let t = DispatchTime.now()
+    let ids = found.map(\.id)
+    do {
+      try music.selectAirPlay(ids: ids)
+    } catch {
+      log("selecting \(names.joined(separator: ", ")) again failed: \(error)")
+      watcher.refreshSoon()
+      finish(names, ok: false)
+      return
+    }
+    watcher.changed { d in d.selected = ids.contains(d.id) }
+    dropped.chose(devices, at: Self.now())
+    log(String(format: "selected again after %.0f ms; waiting for local output to stop", PlaybackHandlers.elapsedMs(since: t)))
+    verify(names, until: Self.now() + Self.verifyFor, quiet: 0)
+  }
+
   /// Done once two readings in a row show no local output.
   private func verify(_ names: [String], until deadline: TimeInterval, quiet: Int) {
     queue.asyncAfter(deadline: .now() + Self.verifyEvery) { [weak self] in
@@ -275,6 +341,14 @@ final class AirPlayRepairer: @unchecked Sendable {
     return r
   }
 
+  /// Whether the Mac's sound goes to its built-in speakers: headphones on the
+  /// same built-in device have another data source.
+  static func onBuiltInSpeakers() -> Bool {
+    let out = get(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice)
+    return out != 0 && fccString(get(out, kAudioDevicePropertyTransportType)) == "bltn"
+      && fccString(get(out, kAudioDevicePropertyDataSource, scope: kAudioObjectPropertyScopeOutput)) == "ispk"
+  }
+
   /// Moves the property listeners to `obj` (0: none).
   private func watch(_ obj: AudioObjectID) {
     guard obj != watched else { return }
@@ -304,8 +378,9 @@ final class AirPlayRepairer: @unchecked Sendable {
   }
 
   /// A UInt32 property (flags, transport types and object IDs all are), 0 when it can't be read.
-  private static func get(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector) -> UInt32 {
-    var a = address(sel)
+  private static func get(_ obj: AudioObjectID, _ sel: AudioObjectPropertySelector,
+                          scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> UInt32 {
+    var a = address(sel, scope: scope)
     var v: UInt32 = 0
     var size = UInt32(MemoryLayout<UInt32>.size)
     return AudioObjectGetPropertyData(obj, &a, 0, nil, &size, &v) == noErr ? v : 0

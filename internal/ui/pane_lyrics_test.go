@@ -319,8 +319,8 @@ func TestLyricsMouseAndKeys(t *testing.T) {
 	// row 3 of the body is the second row of line 1 (wrapped)
 	y := lyricsBodyTop + v.layout().first[3]
 	p.Mouse(MouseEvent{Kind: MouseMotion, Button: tea.MouseNone, X: 5, Y: y}, fx.c)
-	if v.hoverLine() != 3 {
-		t.Fatalf("hover line %d", v.hoverLine())
+	if v.hoverLine(fx.c) != 3 {
+		t.Fatalf("hover line %d", v.hoverLine(fx.c))
 	}
 	p.Mouse(MouseEvent{Kind: MousePress, Button: tea.MouseLeft, X: 5, Y: y}, fx.c)
 	if pos := fx.pl.Position(); pos < 20*time.Second || pos > 21*time.Second {
@@ -361,7 +361,7 @@ func TestLyricsMouseAndKeys(t *testing.T) {
 		t.Fatal("gg didn't scroll")
 	}
 	p.Render(40, 22, fx.c)
-	line := v.hoverLine()
+	line := v.hoverLine(fx.c)
 	if line < 0 {
 		t.Fatal("no keyboard cursor line")
 	}
@@ -617,8 +617,8 @@ func TestLyricsCursorEnterAndSnapBack(t *testing.T) {
 
 	// enter seeks to the first line and follows again
 	p.Action(keymap.NavTop, 1, fx.c)
-	if v.hoverLine() != 0 {
-		t.Fatalf("cursor line %d", v.hoverLine())
+	if v.hoverLine(fx.c) != 0 {
+		t.Fatalf("cursor line %d", v.hoverLine(fx.c))
 	}
 	p.Action(keymap.Open, 1, fx.c)
 	if pos := fx.pl.Position(); pos < 4*time.Second || pos > 5*time.Second {
@@ -651,6 +651,69 @@ func TestLyricsCursorEnterAndSnapBack(t *testing.T) {
 	}
 }
 
+// With the focus on the pane the cursor shows at once, on the current line,
+// and moves on with it. The mouse keeps it away.
+func TestLyricsCursorRestsWhileFocused(t *testing.T) {
+	fx := newLyricsFixture(t, longLRC(40))
+	p := newLyricsPane(fx.svc).(*lyricsPane)
+	v := p.v
+	fx.load(v)
+	at := func(d time.Duration, focused bool) string {
+		fx.at(d)
+		fx.c.Focused = focused
+		return p.Render(40, 22, fx.c)
+	}
+	line15, line16 := 60500*time.Millisecond, 64500*time.Millisecond
+	bar := func(s string) bool {
+		pp := paintsFor(fx.c.Theme)
+		return strings.Contains(s, pp.spaces(surfHover, 2))
+	}
+	if out := at(line15, false); v.hoverLine(fx.c) != -1 || bar(out) {
+		t.Fatalf("a cursor without the focus: %d", v.hoverLine(fx.c))
+	}
+	if out := at(line15, true); v.hoverLine(fx.c) != 14 || !bar(out) || v.manual {
+		t.Fatalf("focused: cursor %d, drawn %v, manual %v", v.hoverLine(fx.c), bar(out), v.manual)
+	}
+	if at(line16, true); v.hoverLine(fx.c) != 15 {
+		t.Fatalf("next line: cursor %d", v.hoverLine(fx.c))
+	}
+	p.Action(keymap.NavDown, 1, fx.c)
+	if v.hoverLine(fx.c) != 16 {
+		t.Fatalf("j: cursor %d", v.hoverLine(fx.c))
+	}
+	v.update(lyricsWakeMsg{v: v, kind: wakeSnap, gen: v.manualGen}, fx.c)
+	if v.hoverLine(fx.c) != 15 {
+		t.Fatalf("after the snap back: cursor %d", v.hoverLine(fx.c))
+	}
+
+	// a click brings the focus: only the pointer's line lights
+	at(line16, false)
+	fx.c.Focused = true
+	p.Mouse(MouseEvent{Kind: MousePress, Button: tea.MouseLeft, X: 5, Y: 0}, fx.c)
+	if v.hoverLine(fx.c) != -1 {
+		t.Fatalf("after a click: cursor %d", v.hoverLine(fx.c))
+	}
+	at(line16, false)
+	if at(line16, true); v.hoverLine(fx.c) != 15 {
+		t.Fatalf("back with the keyboard: cursor %d", v.hoverLine(fx.c))
+	}
+
+	// enter on the resting cursor starts the line again
+	p.Action(keymap.Open, 1, fx.c)
+	if pos := fx.pl.Position(); pos < 64*time.Second || pos > 65*time.Second {
+		t.Fatalf("enter seeked to %v, want 1:04", pos)
+	}
+
+	// full-screen lyrics always have the focus; no cursor until a key
+	o := newLyricsFull(fx.svc).(*lyricsFull)
+	fx.load(o.v)
+	fx.at(line15)
+	o.Rect(140, 42)
+	if o.Render(fx.c); o.v.hoverLine(fx.c) != -1 {
+		t.Fatalf("full screen: cursor %d", o.v.hoverLine(fx.c))
+	}
+}
+
 func TestLyricsWheelReachesEnds(t *testing.T) {
 	fx := newLyricsFixture(t, longLRC(40))
 	for _, h := range []int{8, 22, 46} {
@@ -675,7 +738,7 @@ func TestLyricsWheelReachesEnds(t *testing.T) {
 			t.Fatalf("h %d: wheel to the bottom:\n%s", h, s)
 		}
 		// keys after the wheel start from the hovered line
-		hovered := v.hoverLine()
+		hovered := v.hoverLine(fx.c)
 		p.Action(keymap.NavDown, 1, fx.c)
 		if want := min(hovered+1, 39); hovered >= 0 && v.cursor != want {
 			t.Fatalf("h %d: j after the wheel: cursor %d, want %d", h, v.cursor, want)
@@ -698,7 +761,7 @@ func TestLyricsUnsyncedCursor(t *testing.T) {
 		p.Action(keymap.NavUp, 1, fx.c)
 	}
 	lines := plain(strings.Split(p.Render(40, 30, fx.c), "\n"))
-	if v.cursor != 0 || v.top != 0 || lines[lyricsBodyTop] != "  plain line 1" || v.hoverLine() != 0 {
+	if v.cursor != 0 || v.top != 0 || lines[lyricsBodyTop] != "  plain line 1" || v.hoverLine(fx.c) != 0 {
 		t.Fatalf("cursor %d top %d\n%s", v.cursor, v.top, strings.Join(lines, "\n"))
 	}
 	pp := paintsFor(fx.c.Theme)

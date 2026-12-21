@@ -19,6 +19,7 @@ import (
 func (fx *lyricsFixture) atWord(d time.Duration) {
 	fx.at(d)
 	fx.c.Player.NowPlaying.State = bridge.Playing
+	fx.c.Player.Starting = false
 	fx.c.Now = time.UnixMilli(fx.c.Player.NowPlaying.At)
 }
 
@@ -156,6 +157,28 @@ func TestLyricsWordLead(t *testing.T) {
 	fx.atWord(1650 * time.Millisecond) // 1.75 s with the lead
 	if out := p.Render(40, 12, fx.c); !strings.Contains(out, pp.paint(toneAccentBold, surfNone, "Paper lant")+pp.paint(toneBold, surfNone, "erns and rain")) {
 		t.Errorf("word lead:\n%q", out)
+	}
+}
+
+// Until Music is heard playing the track, words neither start early nor run on.
+func TestLyricsWordsWaitForTheMusic(t *testing.T) {
+	fx := newLyricsFixture(t, "[00:00.05]<00:00.05>Paper <00:01.00>rain<00:02.00>\n[00:05.00]Next\n")
+	fx.svc.WordLead = 100 * time.Millisecond
+	p := newLyricsPane(fx.svc).(*lyricsPane)
+	fx.load(p.v)
+	fx.c.TrueColor = true
+	pp := paintsFor(fx.c.Theme)
+	unsung := pp.paint(toneBold, surfNone, "Paper rain")
+
+	fx.atWord(0)
+	fx.c.Player.Starting = true
+	fx.c.Now = fx.c.Now.Add(200 * time.Millisecond) // between two snapshots
+	if out := p.Render(40, 12, fx.c); !strings.Contains(out, unsung) {
+		t.Errorf("a word filled before the music played:\n%q", out)
+	}
+	fx.c.Player.Starting = false
+	if out := p.Render(40, 12, fx.c); strings.Contains(out, unsung) {
+		t.Errorf("no word fills with the music playing:\n%q", out)
 	}
 }
 

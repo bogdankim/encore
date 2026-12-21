@@ -480,10 +480,15 @@ func TestFakeEvents(t *testing.T) {
 	}
 	clk.add(500 * time.Millisecond)
 	f.Tick()
+	if pe := playerEvents(drain(f)); len(pe) != 1 || pe[0].Position != 0.5 {
+		t.Fatalf("just started: %+v", pe)
+	}
+	clk.add(900 * time.Millisecond)
+	f.Tick()
 	if pe := playerEvents(drain(f)); len(pe) != 0 {
 		t.Fatalf("event before a second passed: %+v", pe)
 	}
-	clk.add(600 * time.Millisecond)
+	clk.add(200 * time.Millisecond)
 	f.Tick()
 	if pe := playerEvents(drain(f)); len(pe) != 1 || pe[0].Position < 1 {
 		t.Fatalf("periodic: %+v", pe)

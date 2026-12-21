@@ -33,6 +33,9 @@ const (
 	PlayTimeout = 10 * time.Second
 	// ArtworkTimeout allows for artwork requests queued behind a snapshot.
 	ArtworkTimeout = 10 * time.Second
+	// SelectAirPlayTimeout covers SelectAirPlay, which Music answers only once
+	// it has reached the device: up to 8 s, plus selecting device by device.
+	SelectAirPlayTimeout = 20 * time.Second
 	// PlaylistTimeout covers one batch of AddToPlaylist and may include
 	// launching Music.app.
 	PlaylistTimeout = 15 * time.Second
@@ -839,7 +842,7 @@ func (p *Process) SelectAirPlay(ctx context.Context, ids []int) error {
 	if ids == nil {
 		ids = []int{}
 	}
-	return p.call(ctx, DefaultTimeout, "airplay.select", map[string]any{"ids": ids}, nil)
+	return p.call(ctx, SelectAirPlayTimeout, "airplay.select", map[string]any{"ids": ids}, nil)
 }
 
 func (p *Process) SetAirPlayVolume(ctx context.Context, id int, volume int) error {

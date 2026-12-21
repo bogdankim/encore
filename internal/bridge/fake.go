@@ -168,7 +168,9 @@ func (f *Fake) run() {
 }
 
 // Tick advances playback to the clock and emits a PlayerEvent when the track
-// changed or a second has passed since the last one while playing.
+// changed or a second has passed since the last one while playing. In the
+// first second of a track every Tick does, as the bridge reports more often
+// after a start.
 func (f *Fake) Tick() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -176,7 +178,8 @@ func (f *Fake) Tick() {
 		return
 	}
 	now := f.now()
-	if f.advance(now) || (f.state == Playing && now.Sub(f.lastEmit) >= time.Second) {
+	changed := f.advance(now)
+	if changed || (f.state == Playing && (now.Sub(f.lastEmit) >= time.Second || f.position(now) < 1)) {
 		f.emit(now)
 	}
 }

@@ -87,3 +87,17 @@ func TestReconnectedText(t *testing.T) {
 		}
 	}
 }
+
+// When Music stops answering, the footer says so instead of letting the bar
+// pretend that everything is fine.
+func TestNoReportsInFooter(t *testing.T) {
+	a := &App{}
+	a.snap.NoReports = true
+	if text, tn := a.footerLeft(); text != "Music isn’t answering" || tn != toneWarn {
+		t.Errorf("footer = %q (tone %v)", text, tn)
+	}
+	a.status.text = "Reconnected to Living Room"
+	if text, _ := a.footerLeft(); text != "Reconnected to Living Room" {
+		t.Errorf("a status line should come first, got %q", text)
+	}
+}

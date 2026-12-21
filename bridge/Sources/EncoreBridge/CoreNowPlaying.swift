@@ -27,6 +27,10 @@ final class PlayerMonitor: @unchecked Sendable {
   }
   private var cached: Settings?
   private(set) var lastState = "stopped"
+  private var lastPosition = 0.0
+  /// Set from a play, next or previous until the new track is heard.
+  private var startWatch: StartWatch?
+  private var startSeq = 0
   /// The last event sent, without `at`, to drop exact repeats while not playing.
   private var lastEmitted: NSDictionary?
   /// Called on the music queue when the reported state or the current track
@@ -53,6 +57,8 @@ final class PlayerMonitor: @unchecked Sendable {
 
   // MARK: reading
 
+  private static let quickRead: TimeInterval = 0.06
+
   /// A full read is 6 Apple Events: player state, position, volume, shuffle, repeat
   /// and the `properties` record of the current track. A light read (`full: false`)
   /// is 3: state, position and the current track's persistent ID; it reuses the
@@ -60,9 +66,18 @@ final class PlayerMonitor: @unchecked Sendable {
   func read(full: Bool = true) throws -> [String: Any] {
     guard let music else { throw Server.BridgeError.internalError("player monitor not configured") }
     let state = Self.stateName(try music.get(music.prop(fcc("pPlS")))?.enumCodeValue ?? 0)
-    let before = Date()
-    let position = try music.get(music.prop(fcc("pPos")))
-    let at = before.addingTimeInterval(Date().timeIntervalSince(before) / 2)
+    // The position is timed to the middle of the call. When Music is busy the
+    // answer can take 400 ms, which puts it 200 ms off and makes the lyrics
+    // jump, so ask again; it usually takes under 20.
+    var position: NSAppleEventDescriptor?
+    var at = Date()
+    for _ in 0..<3 {
+      let before = Date()
+      position = try music.get(music.prop(fcc("pPos")))
+      let took = Date().timeIntervalSince(before)
+      at = before.addingTimeInterval(took / 2)
+      if took < Self.quickRead { break }
+    }
 
     var settings: Settings
     if !full, let cached, try currentPID(music) == cached.track?.pid {
@@ -75,6 +90,7 @@ final class PlayerMonitor: @unchecked Sendable {
 
     var seconds = 0.0
     if state != "stopped", let position, !position.isMissingValue { seconds = position.doubleValue }
+    lastPosition = seconds
     var track: Any = NSNull()
     if let t = settings.track {
       track = [
@@ -203,9 +219,10 @@ final class PlayerMonitor: @unchecked Sendable {
 
   // MARK: events
 
-  /// Reads the state and emits a `player` event.
-  func refresh(full: Bool = true) {
-    guard let server else { return }
+  /// Reads the state and emits a `player` event. False when Music didn't answer.
+  @discardableResult
+  func refresh(full: Bool = true) -> Bool {
+    guard let server else { return false }
     let state: [String: Any]
     do {
       state = try read(full: full)
@@ -213,7 +230,7 @@ final class PlayerMonitor: @unchecked Sendable {
       guard MusicAE.isNotRunning(error) else {
         // -1744: waiting for the Automation prompt, which Permissions logs.
         if (error as? MusicAEError)?.code != -1744 { server.log("player read failed: \(error)") }
-        return
+        return false
       }
       cached = nil
       state = Self.stoppedState()
@@ -228,6 +245,7 @@ final class PlayerMonitor: @unchecked Sendable {
     // Tick on what Music says, not on what we expect: if it ignored a pause, the
     // ticks report it once the expectation runs out.
     setTicking(playing || lastState == "playing")
+    return true
   }
 
   /// A playerInfo notification arrived. Music sends bursts, so wait 80 ms for the last one.
@@ -258,6 +276,27 @@ final class PlayerMonitor: @unchecked Sendable {
   func playStarted() {
     transportSeq += 1
     playStartedAt = .now()
+    watchStart()
+  }
+
+  /// A track was just started: read often until it is heard (see StartWatch).
+  func watchStart() {
+    startWatch = StartWatch(before: cached?.track?.pid, at: lastPosition)
+    startSeq += 1
+    let (seq, end) = (startSeq, DispatchTime.now() + StartWatch.giveUp)
+    func next() {
+      server?.music.asyncAfter(deadline: .now() + .milliseconds(StartWatch.every)) { [weak self] in
+        guard let self, seq == self.startSeq, self.startWatch != nil else { return }
+        guard self.refresh(full: false), DispatchTime.now() < end,
+          self.startWatch?.heard(state: self.lastState, pid: self.cached?.track?.pid, position: self.lastPosition) == false
+        else {
+          self.startWatch = nil
+          return
+        }
+        next()
+      }
+    }
+    next()
   }
 
   /// A play command started a track less than 2 s ago.
@@ -314,6 +353,7 @@ final class PlayerMonitor: @unchecked Sendable {
     followUps = []
     expected = [:]
     cached = nil
+    startWatch = nil
     lastState = "stopped"
     lastEmitted = nil
     setTicking(false)

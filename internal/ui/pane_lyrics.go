@@ -84,14 +84,15 @@ const (
 // lyricStyle is how a lyricsView lays lines out.
 type lyricStyle struct {
 	center   bool
-	margin   int // columns left blank on each side
-	indent   int // continuation rows of a wrapped line (left-aligned only)
-	lineGap  int // blank rows between lines
-	breakGap int // rows an empty line (a stanza break) takes
+	margin   int  // columns left blank on each side
+	indent   int  // continuation rows of a wrapped line (left-aligned only)
+	lineGap  int  // blank rows between lines
+	breakGap int  // rows an empty line (a stanza break) takes
+	rest     bool // while focused, the cursor rests on the current line
 }
 
 var (
-	paneLyricStyle = lyricStyle{margin: 2, indent: 2, breakGap: 1}
+	paneLyricStyle = lyricStyle{margin: 2, indent: 2, breakGap: 1, rest: true}
 	fullLyricStyle = lyricStyle{center: true, lineGap: 1, breakGap: 1}
 )
 
@@ -160,7 +161,8 @@ type lyricsView struct {
 	kbd       bool // moved with keys: cursor is the selected line
 	cursor    int  // the keyboard cursor, a line with text
 
-	hoverY int
+	hoverY  int
+	pointer bool // the mouse was used last since the focus came
 }
 
 func newLyricsView(s Services, sty lyricStyle) *lyricsView {
@@ -588,7 +590,10 @@ func (v *lyricsView) render(w, h int, c *Ctx) []string {
 	v.top = top
 	lay := v.layout()
 	cur := v.current(c)
-	hover := v.hoverLine()
+	if !c.Focused {
+		v.pointer = false
+	}
+	hover := v.hoverLine(c)
 	dots := cur >= 0 && v.isBreak(cur)
 	// the line comes LyricsLead early; its words fill on their own time
 	var fill *lineFill
@@ -741,16 +746,29 @@ func (v *lyricsView) paintRow(p *paints, w int, text string, t lyricPen, hovered
 	return b.String()
 }
 
-// hoverLine is the keyboard cursor while moving with keys, else the line
-// the pointer is on; -1 when none. The pointer only lights timed lines.
-func (v *lyricsView) hoverLine() int {
-	if v.manual && v.kbd {
-		return v.cursor
+// hoverLine is the keyboard cursor, else the line the pointer is on; -1 when
+// none. The pointer only lights timed lines.
+func (v *lyricsView) hoverLine(c *Ctx) int {
+	if l := v.cursorLine(c); l >= 0 {
+		return l
 	}
 	if !v.synced() {
 		return -1
 	}
 	return v.lineAtRow(v.hoverY)
+}
+
+// cursorLine is the line the keyboard cursor shows on, or -1: where keys moved
+// it, else the current line while the pane has the focus, unless the mouse
+// brought it.
+func (v *lyricsView) cursorLine(c *Ctx) int {
+	switch {
+	case v.manual && v.kbd:
+		return v.cursor
+	case v.sty.rest && c.Focused && !v.pointer && !v.manual && v.browsable():
+		return v.cursorStart(c)
+	}
+	return -1
 }
 
 // textLine reports whether line i has text on screen: one the cursor can
@@ -936,6 +954,7 @@ func (v *lyricsView) endManual(now time.Time) {
 // action handles the keys shared by the pane and the overlay.
 func (v *lyricsView) action(a keymap.Action, n int, c *Ctx) (bool, tea.Cmd) {
 	half := max(v.h/2, 1)
+	defer func() { v.pointer = false }()
 	switch a {
 	case keymap.NavDown:
 		return true, v.cursorLines(n, c)
@@ -954,8 +973,8 @@ func (v *lyricsView) action(a keymap.Action, n int, c *Ctx) (bool, tea.Cmd) {
 	case keymap.NavBottom:
 		return true, v.cursorEnd(true)
 	case keymap.Open:
-		if v.manual && v.kbd {
-			return true, v.seekTo(v.cursor, c)
+		if l := v.cursorLine(c); l >= 0 {
+			return true, v.seekTo(l, c)
 		}
 	case keymap.Back:
 		if v.manual {
@@ -975,6 +994,9 @@ func (v *lyricsView) action(a keymap.Action, n int, c *Ctx) (bool, tea.Cmd) {
 // mouse handles pointer events in the lyrics' own coordinates.
 func (v *lyricsView) mouse(ev MouseEvent, c *Ctx) tea.Cmd {
 	inside := ev.X >= 0 && ev.X < v.w && ev.Y >= 0 && ev.Y < v.h
+	if inside || ev.Kind == MousePress {
+		v.pointer = true
+	}
 	switch ev.Kind {
 	case MouseMotion:
 		v.hoverY = -1
