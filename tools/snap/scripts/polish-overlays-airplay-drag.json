@@ -1,7 +1,7 @@
 [
   {"waitFor": "Library", "timeout": 10000},
   {"wait": 600},
-  {"click": [120, 1]},
+  {"click": [126, 1]},
   {"waitFor": "Kitchen", "timeout": 3000},
   {"shot": "01-opened-from-bar"},
   {"click": [123, 6]},
