@@ -35,8 +35,16 @@ final class Server: @unchecked Sendable {
   }
 
   func log(_ s: String) {
-    FileHandle.standardError.write(("[bridge] " + s + "\n").data(using: .utf8)!)
+    FileHandle.standardError.write("[bridge] \(Self.logTime.string(from: Date())) \(s)\n".data(using: .utf8)!)
   }
+
+  /// The format of encore's own lines in bridge.log.
+  private static let logTime: DateFormatter = {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = "yyyy/MM/dd HH:mm:ss.SSS"
+    return f
+  }()
 
   private func write(_ obj: [String: Any]) {
     out.async {

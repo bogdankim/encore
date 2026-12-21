@@ -89,6 +89,7 @@ func (p *Player) sendPlay(kind pendingKind, pid string, run func(ctx context.Con
 	p.pending = &pending{seq: seq, pid: pid, from: p.lastPID, fromRaw: p.rawPID(), kind: kind}
 	p.base, p.baseAt = 0, now
 	p.posHold = now.Add(holdFor)
+	p.start = start{waiting: true}
 	p.state = held[bridge.PlayerState]{bridge.Playing, now.Add(holdFor)}
 	p.w.push(job{
 		key:       keyPlay,
@@ -107,6 +108,7 @@ func (p *Player) step(run func(ctx context.Context) error) {
 	p.pending = &pending{seq: seq, pid: p.now.PID, from: p.lastPID, fromRaw: p.rawPID(), kind: pendingStep}
 	p.base, p.baseAt = 0, now
 	p.posHold = now.Add(holdFor)
+	p.start = start{waiting: true}
 	p.w.push(job{
 		transport: true,
 		timeout:   bridge.DefaultTimeout,
@@ -133,6 +135,7 @@ func (p *Player) sent(seq int, err error) {
 		p.issued = nil
 		p.state = held[bridge.PlayerState]{}
 		p.posHold = time.Time{}
+		p.start = start{}
 		return
 	}
 	p.pending.sent = true
@@ -192,6 +195,7 @@ func (p *Player) Observe(ev bridge.Event) {
 			p.pending = nil
 			p.issued = nil
 			p.lastPID = ""
+			p.start = start{}
 			p.np = bridge.NowPlaying{State: bridge.Stopped, Volume: p.np.Volume, Repeat: p.np.Repeat}
 			p.base, p.baseAt = 0, p.clock.Now()
 		}
@@ -205,10 +209,14 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 	now := p.clock.Now()
 	prev := p.np
 	prevPID := p.lastPID
-	p.np = np
+	if straddles(prev, np) {
+		np.Position = 0
+	}
+	p.np, p.npAt = np, now
 	pid := p.canon(np.Track)
 	p.lastPID = pid
 	if p.pending == nil && !now.Before(p.posHold) {
+		p.start.see(np)
 		p.rebase(now)
 	}
 	if np.Shuffle {
@@ -224,6 +232,7 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 		if p.confirms(pid, np) {
 			p.pending = nil
 			p.posHold = time.Time{}
+			p.start.see(np)
 			p.rebase(now)
 			return
 		}
@@ -265,6 +274,38 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 		return
 	}
 	p.boundary(pid, prev)
+}
+
+// start waits for a track we started to be heard. Music reports it before that:
+// stopped, then paused, then playing with the position standing still while it
+// loads or the speaker connects. The clock would run ahead of the music in the
+// meantime and jump back, so it runs from the first report that shows the
+// position moved.
+type start struct {
+	waiting bool
+	pid     string  // the track last reported playing, "" for none yet
+	at      float64 // its position then
+}
+
+// see takes a report from after the start.
+func (s *start) see(np bridge.NowPlaying) {
+	switch {
+	case !s.waiting:
+	case np.State != bridge.Playing || np.Track == nil:
+		s.pid = ""
+	case s.pid == np.Track.PID && np.Position > s.at:
+		*s = start{}
+	default:
+		s.pid, s.at = np.Track.PID, np.Position
+	}
+}
+
+// straddles reports whether np was read as Music moved to the next track: the
+// bridge reads the position before the track, so it can pair the new track with
+// the end of the old one.
+func straddles(prev, np bridge.NowPlaying) bool {
+	return prev.Track != nil && np.Track != nil && prev.Track.PID != np.Track.PID &&
+		prev.Track.Duration > 0 && np.Position >= prev.Track.Duration-0.5
 }
 
 // confirms reports whether np, which canon mapped to pid, shows the track the
@@ -384,7 +425,7 @@ func (p *Player) musicNext() int {
 // rebase takes the position from the last report.
 func (p *Player) rebase(now time.Time) {
 	sec := p.np.Position
-	if p.np.State == bridge.Playing && p.np.At > 0 {
+	if p.np.State == bridge.Playing && p.np.At > 0 && !p.start.waiting {
 		if lag := now.UnixMilli() - p.np.At; lag > 0 && lag < 5000 {
 			sec += float64(lag) / 1000
 		}

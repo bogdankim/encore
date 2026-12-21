@@ -352,7 +352,7 @@ func (o *AirPlayOverlay) choose(pids []string, name string, now time.Time) tea.C
 		if pids == nil || client == nil {
 			return msg
 		}
-		msg.devs, msg.err = airplayCall(client, snap, pids, func(ctx context.Context, ids []int) error {
+		msg.devs, msg.err = airplayCall(client, snap, pids, bridge.SelectAirPlayTimeout, func(ctx context.Context, ids []int) error {
 			return client.SelectAirPlay(ctx, ids)
 		})
 		return msg
@@ -389,7 +389,7 @@ func (o *AirPlayOverlay) setVolume(i, v int, send bool, c *Ctx) tea.Cmd {
 		if !ok || client == nil {
 			return msg
 		}
-		msg.devs, msg.err = airplayCall(client, snap, []string{d.PID}, func(ctx context.Context, ids []int) error {
+		msg.devs, msg.err = airplayCall(client, snap, []string{d.PID}, 2*bridge.DefaultTimeout, func(ctx context.Context, ids []int) error {
 			return client.SetAirPlayVolume(ctx, ids[0], v)
 		})
 		return msg
@@ -399,8 +399,8 @@ func (o *AirPlayOverlay) setVolume(i, v int, send bool, c *Ctx) tea.Cmd {
 // airplayCall maps pids to the device ids in devs and runs call. Music
 // renumbers devices, so when a pid is missing or the call says "not found"
 // it lists the devices again and retries once; the fresh list is returned.
-func airplayCall(client bridge.Client, devs []bridge.AirPlayDevice, pids []string, call func(context.Context, []int) error) ([]bridge.AirPlayDevice, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*bridge.DefaultTimeout)
+func airplayCall(client bridge.Client, devs []bridge.AirPlayDevice, pids []string, timeout time.Duration, call func(context.Context, []int) error) ([]bridge.AirPlayDevice, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var fresh []bridge.AirPlayDevice
 	for attempt := 0; ; attempt++ {

@@ -1,0 +1,32 @@
+import Foundation
+
+/// Says when a track that was just started can be heard. Music reports a new
+/// track before that: stopped, then paused, then playing with the position
+/// standing still. encore holds its clock and the lyrics until the position
+/// moves, so right after a start the player is read every `every` ms rather
+/// than once a second.
+struct StartWatch {
+  static let every = 150
+  static let giveUp: TimeInterval = 12
+
+  /// What played before the start: Music goes on reporting it for a while.
+  let before: String?
+  let beforeAt: Double
+  private var last: (pid: String, position: Double)?
+
+  init(before: String?, at position: Double) {
+    self.before = before
+    beforeAt = position
+  }
+
+  /// Takes a read; true once the new track's position has moved.
+  mutating func heard(state: String, pid: String?, position: Double) -> Bool {
+    guard state == "playing", let pid, pid != before || position < beforeAt else {
+      last = nil
+      return false
+    }
+    defer { last = (pid, position) }
+    guard let last, last.pid == pid else { return false }
+    return position > last.position
+  }
+}

@@ -10,6 +10,8 @@ enum AirPlayHandlers {
   static func register(_ server: Server, _ music: MusicAE) {
     let queue = DispatchQueue(label: "encore.airplay")
     let watcher = AirPlayWatcher(server: server, music: music, queue: queue)
+    let repairer = AirPlayRepairer(server: server, music: music, watcher: watcher, queue: queue,
+                                   enabled: !CommandLine.arguments.contains("--no-airplay-reconnect"))
 
     server.register("airplay.list", on: queue) { _ in
       watcher.watch()
@@ -27,11 +29,21 @@ enum AirPlayHandlers {
       do {
         try music.selectAirPlay(ids: ids)
       } catch let e as MusicAEError where e.code != -1728 {
-        server.log("set current AirPlay devices failed (\(e.code)); selecting device by device")
-        try music.selectAirPlayOneByOne(ids: ids)
+        // After a timeout Music may have made the change anyway.
+        let now = try music.airPlayList().filter(\.selected).map(\.id)
+        if Set(now) == Set(ids) {
+          server.log("set current AirPlay devices failed (\(e.code)), but Music has the new outputs")
+        } else {
+          server.log("set current AirPlay devices failed (\(e.code)); selecting device by device")
+          do { try music.selectAirPlayOneByOne(ids: ids) } catch {
+            watcher.refreshSoon()
+            throw error
+          }
+        }
       }
       // Reads right after a set can still return the old selection, so report what we wrote.
       watcher.changed { d in d.selected = ids.contains(d.id) }
+      repairer.chose(watcher.selected)
       return [String: Any]()
     }
 
@@ -46,9 +58,8 @@ enum AirPlayHandlers {
     // Fill the cache now so the picker opens without the 500 ms wait.
     queue.async { watcher.refresh() }
 
-    let repairer = AirPlayRepairer(server: server, music: music, watcher: watcher, queue: queue,
-                                   enabled: !CommandLine.arguments.contains("--no-airplay-reconnect"))
-    watcher.onPublish = { repairer.routeChanged() }
+    watcher.onFirstRead = { devices in repairer.saw(devices) }
+    watcher.onPublish = { devices in repairer.routeChanged(devices) }
     // PlayerMonitor's state belongs to the music queue.
     server.music.async {
       PlayerMonitor.shared.onChange = { state, track in queue.async { repairer.playerChanged(state: state, track: track) } }
@@ -68,8 +79,12 @@ final class AirPlayWatcher {
   private var watchUntil = DispatchTime.now()
   private var lastWrite: DispatchTime?
   private var timer: DispatchSourceTimer?
-  /// Called after every `airplay` event, on the AirPlay queue.
-  var onPublish: (() -> Void)?
+  /// Called with the first list read, which no `airplay` event goes out for.
+  var onFirstRead: ((_ devices: [MusicAE.AirPlayEntry]) -> Void)?
+  /// Called after every `airplay` event. Both run on the AirPlay queue.
+  var onPublish: ((_ devices: [MusicAE.AirPlayEntry]) -> Void)?
+  /// The devices selected in the last list.
+  var selected: [MusicAE.AirPlayEntry] { (last ?? []).filter(\.selected) }
 
   init(server: Server, music: MusicAE, queue: DispatchQueue) {
     self.server = server
@@ -86,6 +101,7 @@ final class AirPlayWatcher {
     }
     let devices = try music.airPlayList()
     last = devices
+    onFirstRead?(devices)
     return devices
   }
 
@@ -106,14 +122,28 @@ final class AirPlayWatcher {
     guard let devices = try? music.airPlayList() else { return }
     if last == nil {
       last = devices
+      onFirstRead?(devices)
     } else if devices != last {
       publish(devices)
     }
   }
 
+  /// Someone else read the list: emit it when it changed.
+  func observed(_ devices: [MusicAE.AirPlayEntry]) {
+    if let lastWrite, DispatchTime.now() < lastWrite + 2 { return }
+    if devices != last { publish(devices) }
+  }
+
+  /// Reads the list again once Music has settled after a write. What we wrote
+  /// isn't always what Music did. The second read is for a slow device.
+  func refreshSoon() {
+    for s in [2.5, 10] { queue.asyncAfter(deadline: .now() + s) { self.refresh() } }
+  }
+
   /// After our own write: emit the fresh list with `apply` patched in.
   func changed(_ apply: (inout MusicAE.AirPlayEntry) -> Void) {
     lastWrite = .now()
+    refreshSoon()
     guard var devices = try? music.airPlayList() else { return }
     for i in devices.indices { apply(&devices[i]) }
     publish(devices)
@@ -131,7 +161,7 @@ final class AirPlayWatcher {
   private func publish(_ devices: [MusicAE.AirPlayEntry]) {
     last = devices
     server.emit("airplay", ["devices": devices.map(\.json)])
-    onPublish?()
+    onPublish?(devices)
   }
 }
 
@@ -146,6 +176,8 @@ extension MusicAE {
     var active: Bool
     var available: Bool
     var volume: Int32
+
+    var device: StaleRouteDetector.Device { .init(pid: pid, name: name, kind: kind) }
 
     var json: [String: Any] {
       ["id": Int(id), "pid": pid, "name": name, "kind": kind, "selected": selected,

@@ -158,6 +158,8 @@ func (a *App) footerLeft() (string, tone) {
 		return a.status.text, toneDim
 	case a.status.sticky != "":
 		return a.status.sticky, toneWarn
+	case a.snap.NoReports:
+		return "Music isn’t answering", toneWarn
 	}
 	return "", toneDim
 }

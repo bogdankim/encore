@@ -40,7 +40,10 @@ const (
 	// finishWindow is how close to its end a track must have been for Music
 	// moving off what we issued to count as running past the end of it.
 	finishWindow = 5 * time.Second
-	playTimeout  = 20 * time.Second
+	// silentAfter is how long the bridge may go without a report while Music
+	// plays. It reports every second, so by then Music has stopped answering it.
+	silentAfter = 10 * time.Second
+	playTimeout = 20 * time.Second
 )
 
 // Kind says what a play context was started from.
@@ -83,13 +86,20 @@ type Snapshot struct {
 	Station *Station
 	// Live is set while a live station (no timeline) plays: Position and
 	// Duration are 0.
-	Live      bool
-	Source    Source
-	Position  time.Duration
-	Duration  time.Duration
-	Upcoming  int // len(Upcoming())
-	Queued    int // how many of Upcoming() come from the user queue (they come first)
-	Loading   bool
+	Live     bool
+	Source   Source
+	Position time.Duration
+	Duration time.Duration
+	Upcoming int // len(Upcoming())
+	Queued   int // how many of Upcoming() come from the user queue (they come first)
+	Loading  bool
+	// Starting is set from a play, next or previous until Music's position
+	// moves. Position stands still then: Music reports a track, even as
+	// playing, before it can be heard.
+	Starting bool
+	// NoReports is set while Music should be playing but hasn't answered for
+	// silentAfter. The position stands still then: we no longer know it.
+	NoReports bool
 	LastError string
 	ErrorAt   time.Time
 }
@@ -163,10 +173,12 @@ type Player struct {
 	station *Station
 
 	np      bridge.NowPlaying // last report from the bridge
+	npAt    time.Time         // when it came
 	lastPID string
 	base    float64   // position in seconds at baseAt
 	baseAt  time.Time // monotonic
 	posHold time.Time // event positions are ignored until then
+	start   start     // the track start we wait to hear
 	volume  held[int]
 	repeat  held[bridge.RepeatMode]
 	state   held[bridge.PlayerState]
@@ -268,6 +280,8 @@ func (p *Player) State() Snapshot {
 			s.Track = p.lookupTrack(ct.PID)
 		}
 	}
+	s.NoReports = p.noReports(now)
+	s.Starting = p.pending != nil || p.start.waiting
 	s.Duration = p.durationLocked()
 	s.Position = p.positionLocked(now)
 	np.Position = s.Position.Seconds()
@@ -526,6 +540,7 @@ func (p *Player) seekLocked(sec float64) {
 	}
 	p.base, p.baseAt = sec, now
 	p.posHold = now.Add(holdFor)
+	p.start.pid = "" // positions from before the seek say nothing about movement
 	p.push(job{
 		key:     keySeek,
 		timeout: bridge.DefaultTimeout,
@@ -613,14 +628,25 @@ func (p *Player) positionLocked(now time.Time) time.Duration {
 		return 0
 	}
 	sec := p.base
-	if p.pending == nil && p.stateLocked(now) == bridge.Playing {
-		sec += now.Sub(p.baseAt).Seconds()
+	if p.pending == nil && !p.start.waiting && p.stateLocked(now) == bridge.Playing {
+		until := now
+		if p.noReports(now) {
+			until = p.npAt.Add(silentAfter)
+		}
+		sec += max(until.Sub(p.baseAt).Seconds(), 0)
 	}
 	sec = max(sec, 0)
 	if dur := p.durationLocked().Seconds(); dur > 0 {
 		sec = min(sec, dur)
 	}
 	return time.Duration(math.Round(sec*1000)) * time.Millisecond
+}
+
+// noReports says whether Music was playing when the bridge last reported and
+// the bridge has had nothing to say for silentAfter since.
+func (p *Player) noReports(now time.Time) bool {
+	return p.pending == nil && p.np.State == bridge.Playing && p.stateLocked(now) == bridge.Playing &&
+		now.Sub(p.npAt) >= silentAfter
 }
 
 func (p *Player) durationLocked() time.Duration {

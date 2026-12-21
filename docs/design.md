@@ -324,6 +324,24 @@ Living Room selected, reconnected, and local output stopped (`runningOutput
   reading without local output restarts the 3 s, and so does a new selection
   or track. It allows one reconnect per 60 s and gives up after 2 failures
   until the selection or the track changes.
+- `DroppedRouteDetector` (`DroppedRoute.swift`, same style) covers the other
+  failure: Music idles, the connection to the HomePod breaks, and Music
+  deselects it and selects the computer. On 2026-12-21 Music had been idle
+  since 13:51, AirPlayXPCHelper logged a connection error at 15:28:15 and
+  removed the HomePod a second later, and playback at 17:13 came out of the
+  Mac. It remembers the last AirPlay selection and when Music last played to
+  it. When Music plays locally with only the computer selected, the default
+  output is the built-in speakers (data source `ispk`) and the devices haven't
+  been used for 10 minutes, it asks for them back, once per drop. Any other
+  way to the computer counts as the user's choice. Music reports `playing`
+  before its local output starts, so no local output only counts as AirPlay
+  playback after 5 s.
+- A check that reads the AirPlay list also publishes it when it changed, so the
+  output name in the player bar stays true with the picker closed.
+- `airplay.select` gives Music 8 s, since it answers only once it has reached
+  the device. After a timeout the bridge looks whether Music made the change
+  before it goes device by device, and it reads the list again 2.5 s and 10 s
+  after every write.
 - The reconnect selects the `computer` device, waits 400 ms, re-reads the
   list and selects the old devices again by persistent ID, then reads
   CoreAudio every 500 ms. Two readings in a row without local output within
@@ -362,7 +380,10 @@ Living Room selected, reconnected, and local output stopped (`runningOutput
   track boundary when it's dirty (the notification for the new track arrives, we
   play our intended next track instead, the overlap is under a second).
 - Position is interpolated locally from `NowPlaying.position` + `at` with a
-  monotonic clock, corrected on each event.
+  monotonic clock, corrected on each event. After play, next or previous it
+  stands still until two reports show it moving (`Snapshot.Starting`): Music
+  reports a new track as stopped, paused, then playing before it can be heard.
+  The bridge reads the player every 150 ms until then (`StartWatch`).
 
 ### Catalog playback
 
@@ -798,7 +819,8 @@ colour; without 24-bit colour each word turns accent as it starts), upcoming
 lines in dim and sung lines
 a step quieter (a third of the way from faint to dim, since faint is too low to
 read as text), with the current line kept at about 40% height. Plain lyrics
-scroll with the track position proportionally. The pane title is just "Lyrics",
+scroll with the track position proportionally. While the pane has the
+keyboard focus its cursor rests on the current line. The pane title is just "Lyrics",
 plus "unsynced" or the offset when they apply. A per-track offset (`{`/`}` in the
 pane, 100 ms steps; `-`/`=` stay volume) is saved to disk. Lookups prefetch the
 next track in the context. Full-screen lyrics put the art, title, progress (click
