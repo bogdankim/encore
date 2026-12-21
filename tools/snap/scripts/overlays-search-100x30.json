@@ -8,7 +8,7 @@
   {"shot": "search-nav"},
   {"keys": ["tab"]},
   {"shot": "search-songs"},
-  {"click": [33, 5]},
+  {"click": [24, 5]},
   {"assert": "Albums"},
   {"shot": "search-click-albums"},
   {"keys": ["ctrl+u"]},

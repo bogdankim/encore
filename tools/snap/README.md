@@ -84,6 +84,16 @@ Shots, asserts and `waitFor` first wait until the pty has been quiet for `--sett
 ]
 ```
 
+Most scripts drive `./bin/encore --demo`. The `overlays-*` ones drive `cmd/preview-overlays`, which opens one overlay on its own and fakes the browser, Keychain and last.fm:
+
+```sh
+go build -o bin/preview-overlays ./cmd/preview-overlays
+node tools/snap/snap.mjs --cols 140 --rows 42 \
+  --script tools/snap/scripts/overlays-airplay.json -- ./bin/preview-overlays -overlay airplay
+```
+
+`-overlay` takes `search`, `palette`, `help`, `menu`, `airplay` or `lastfm`. Run the `-100x30` scripts with `--cols 100 --rows 30`.
+
 ## tmux
 
 Run tmux inside snap on a private server so the tmux you use stays untouched:
