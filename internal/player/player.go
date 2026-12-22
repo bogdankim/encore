@@ -97,6 +97,9 @@ type Snapshot struct {
 	// moves. Position stands still then: Music reports a track, even as
 	// playing, before it can be heard.
 	Starting bool
+	// Resuming is set from the end of a pause until Music's position moves.
+	// Position stands still then too: a speaker takes a moment to sound again.
+	Resuming bool
 	// NoReports is set while Music should be playing but hasn't answered for
 	// silentAfter. The position stands still then: we no longer know it.
 	NoReports bool
@@ -281,7 +284,8 @@ func (p *Player) State() Snapshot {
 		}
 	}
 	s.NoReports = p.noReports(now)
-	s.Starting = p.pending != nil || p.start.waiting
+	s.Starting = p.pending != nil || (p.start.waiting && !p.start.resumed)
+	s.Resuming = p.pending == nil && p.start.waiting && p.start.resumed
 	s.Duration = p.durationLocked()
 	s.Position = p.positionLocked(now)
 	np.Position = s.Position.Seconds()
@@ -508,6 +512,12 @@ func (p *Player) Toggle() {
 	next, run := bridge.Playing, p.client.Play
 	if st == bridge.Playing {
 		next, run = bridge.Paused, p.client.Pause
+		if p.start.resumed {
+			p.start = start{}
+		}
+	} else if p.pending == nil && !p.start.waiting && !p.liveLocked() {
+		p.start = start{waiting: true, resumed: true}
+		p.posHold = time.Time{} // the reports say when the music is back
 	}
 	p.state = held[bridge.PlayerState]{next, now.Add(holdFor)}
 	p.push(job{

@@ -92,3 +92,56 @@ func TestReportAcrossTheTrackChange(t *testing.T) {
 		t.Fatalf("position=%v track=%v", s.Position, s.Track)
 	}
 }
+
+// A speaker takes a moment to sound again after a pause, a HomePod up to 1.5 s.
+// The clock stands still until Music's position moves, and never goes back.
+func TestClockWaitsOnResume(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		resume func(r *rig)
+	}{
+		{"from encore", func(r *rig) { r.p.Toggle(); r.flush() }},
+		{"from outside", func(r *rig) {}}, // a media key: only Music's reports tell
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			ts := r.tracks(1)
+			r.p.PlayContext(Source{Kind: KindAlbum}, ts, 0)
+			r.played(ts[0].PID)
+			r.playing(ts[0].PID, 0.1)
+			r.clock.Advance(holdFor)
+			r.p.Observe(bridge.PlayerEvent{NowPlaying: r.nowPlaying(ts[0].PID, bridge.Paused, 30)})
+			r.clock.Advance(time.Minute)
+
+			tc.resume(r)
+			for i := range 20 { // 2 s of reports that stand still
+				r.playing(ts[0].PID, 30)
+				r.clock.Advance(100 * time.Millisecond)
+				if s := r.p.State(); s.Position != 30*time.Second || !s.Resuming || s.Starting || s.NowPlaying.State != bridge.Playing {
+					t.Fatalf("report %d: position=%v resuming=%v starting=%v state=%v", i, s.Position, s.Resuming, s.Starting, s.NowPlaying.State)
+				}
+			}
+			r.playing(ts[0].PID, 30.05)
+			r.clock.Advance(500 * time.Millisecond)
+			if s := r.p.State(); s.Position != 30550*time.Millisecond || s.Resuming {
+				t.Fatalf("heard: position=%v resuming=%v", s.Position, s.Resuming)
+			}
+		})
+	}
+}
+
+// Pausing again before the music is back leaves nothing to wait for.
+func TestPauseWhileResuming(t *testing.T) {
+	r := newRig(t)
+	ts := r.tracks(1)
+	r.p.PlayContext(Source{Kind: KindAlbum}, ts, 0)
+	r.played(ts[0].PID)
+	r.playing(ts[0].PID, 0.1)
+	r.clock.Advance(holdFor)
+	r.p.Observe(bridge.PlayerEvent{NowPlaying: r.nowPlaying(ts[0].PID, bridge.Paused, 30)})
+	r.p.Toggle()
+	r.p.Toggle()
+	if s := r.p.State(); s.Resuming || s.Position != 30*time.Second || s.NowPlaying.State != bridge.Paused {
+		t.Fatalf("resuming=%v position=%v state=%v", s.Resuming, s.Position, s.NowPlaying.State)
+	}
+}

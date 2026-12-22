@@ -216,6 +216,9 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 	pid := p.canon(np.Track)
 	p.lastPID = pid
 	if p.pending == nil && !now.Before(p.posHold) {
+		if !p.start.waiting && !p.liveLocked() && resumes(prev, np) {
+			p.start = start{waiting: true, resumed: true} // a media key, or Music itself
+		}
 		p.start.see(np)
 		p.rebase(now)
 	}
@@ -280,9 +283,11 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 // stopped, then paused, then playing with the position standing still while it
 // loads or the speaker connects. The clock would run ahead of the music in the
 // meantime and jump back, so it runs from the first report that shows the
-// position moved.
+// position moved. The same goes for a track that plays on after a pause: a
+// HomePod takes 0.1 to 1.5 s to sound again.
 type start struct {
 	waiting bool
+	resumed bool    // after a pause, not a new track
 	pid     string  // the track last reported playing, "" for none yet
 	at      float64 // its position then
 }
@@ -298,6 +303,12 @@ func (s *start) see(np bridge.NowPlaying) {
 	default:
 		s.pid, s.at = np.Track.PID, np.Position
 	}
+}
+
+// resumes reports whether np shows the track paused in prev playing again.
+func resumes(prev, np bridge.NowPlaying) bool {
+	return prev.State == bridge.Paused && np.State == bridge.Playing &&
+		prev.Track != nil && np.Track != nil && prev.Track.PID == np.Track.PID
 }
 
 // straddles reports whether np was read as Music moved to the next track: the

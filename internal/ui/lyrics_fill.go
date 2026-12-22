@@ -252,13 +252,14 @@ func textColor(c *Ctx) color.Color {
 
 // wordPos is the position words are timed against: the snapshot moved on
 // to this moment while playing, the word lead and the track's offset. Until
-// Music is heard playing the track, no word starts early.
+// Music is heard playing the track, no word starts early; on resume the words
+// stay as they were until then.
 func (v *lyricsView) wordPos(c *Ctx) time.Duration {
 	pos := c.Player.Position
 	if c.Player.Starting {
 		return pos + v.offset()
 	}
-	if np := c.Player.NowPlaying; np.State == bridge.Playing && np.At > 0 && !c.Player.NoReports {
+	if np := c.Player.NowPlaying; np.State == bridge.Playing && np.At > 0 && !c.Player.NoReports && !c.Player.Resuming {
 		if d := time.Duration(c.Now.UnixMilli()-np.At) * time.Millisecond; d > 0 {
 			pos += min(d, 250*time.Millisecond)
 		}

@@ -458,6 +458,7 @@ func TestPositionInterpolation(t *testing.T) {
 		t.Fatalf("paused position %v", pos)
 	}
 
+	r.playing(ts[0].PID, 194.9)
 	r.playing(ts[0].PID, 195)
 	r.clock.Advance(20 * time.Second)
 	if pos := r.p.Position(); pos != 200*time.Second {

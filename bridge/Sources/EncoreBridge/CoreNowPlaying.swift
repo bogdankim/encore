@@ -31,6 +31,8 @@ final class PlayerMonitor: @unchecked Sendable {
   /// Set from a play, next or previous until the new track is heard.
   private var startWatch: StartWatch?
   private var startSeq = 0
+  /// `startWatch` waits for the music to come back after a pause.
+  private var resumeWatch = false
   /// The last event sent, without `at`, to drop exact repeats while not playing.
   private var lastEmitted: NSDictionary?
   /// Called on the music queue when the reported state or the current track
@@ -224,6 +226,7 @@ final class PlayerMonitor: @unchecked Sendable {
   func refresh(full: Bool = true) -> Bool {
     guard let server else { return false }
     let state: [String: Any]
+    let was = lastState
     do {
       state = try read(full: full)
     } catch {
@@ -245,6 +248,8 @@ final class PlayerMonitor: @unchecked Sendable {
     // Tick on what Music says, not on what we expect: if it ignored a pause, the
     // ticks report it once the expectation runs out.
     setTicking(playing || lastState == "playing")
+    // Resumed with a media key or in Music itself.
+    if was == "paused", lastState == "playing", startWatch == nil { watchResume() }
     return true
   }
 
@@ -281,11 +286,22 @@ final class PlayerMonitor: @unchecked Sendable {
 
   /// A track was just started: read often until it is heard (see StartWatch).
   func watchStart() {
-    startWatch = StartWatch(before: cached?.track?.pid, at: lastPosition)
+    watch(StartWatch(before: cached?.track?.pid, at: lastPosition), every: StartWatch.every, giveUp: StartWatch.giveUp)
+  }
+
+  /// The current track plays on after a pause: read often until it is heard.
+  private func watchResume() {
+    watch(StartWatch(before: nil, at: 0), every: StartWatch.everyOnResume, giveUp: StartWatch.giveUpOnResume)
+    resumeWatch = true
+  }
+
+  private func watch(_ start: StartWatch, every: Int, giveUp: TimeInterval) {
+    startWatch = start
+    resumeWatch = false
     startSeq += 1
-    let (seq, end) = (startSeq, DispatchTime.now() + StartWatch.giveUp)
+    let (seq, end) = (startSeq, DispatchTime.now() + giveUp)
     func next() {
-      server?.music.asyncAfter(deadline: .now() + .milliseconds(StartWatch.every)) { [weak self] in
+      server?.music.asyncAfter(deadline: .now() + .milliseconds(every)) { [weak self] in
         guard let self, seq == self.startSeq, self.startWatch != nil else { return }
         guard self.refresh(full: false), DispatchTime.now() < end,
           self.startWatch?.heard(state: self.lastState, pid: self.cached?.track?.pid, position: self.lastPosition) == false
@@ -319,9 +335,13 @@ final class PlayerMonitor: @unchecked Sendable {
     case .pause:
       try music.pause()
       if was == "playing" { expect("state", "paused") }
+      if resumeWatch { startWatch = nil }
     case .play:
       try music.play()
-      if was == "paused" { expect("state", "playing") }
+      if was == "paused" {
+        expect("state", "playing")
+        if startWatch == nil { watchResume() }
+      }
     }
     for ms in [400, 1200] {
       server?.music.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in

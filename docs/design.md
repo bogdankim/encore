@@ -383,7 +383,9 @@ Living Room selected, reconnected, and local output stopped (`runningOutput
   monotonic clock, corrected on each event. After play, next or previous it
   stands still until two reports show it moving (`Snapshot.Starting`): Music
   reports a new track as stopped, paused, then playing before it can be heard.
-  The bridge reads the player every 150 ms until then (`StartWatch`).
+  The bridge reads the player every 150 ms until then (`StartWatch`). The same
+  goes for a resume, from encore or from outside (`Snapshot.Resuming`, reads
+  every 75 ms): a HomePod takes 0.1 to 1.5 s to sound again after a pause.
 
 ### Catalog playback
 
