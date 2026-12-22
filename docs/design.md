@@ -385,7 +385,10 @@ Living Room selected, reconnected, and local output stopped (`runningOutput
   reports a new track as stopped, paused, then playing before it can be heard.
   The bridge reads the player every 150 ms until then (`StartWatch`). The same
   goes for a resume, from encore or from outside (`Snapshot.Resuming`, reads
-  every 75 ms): a HomePod takes 0.1 to 1.5 s to sound again after a pause.
+  every 75 ms): a HomePod takes 0.1 to 1.5 s to sound again after a pause. A
+  seek while playing is the same, 0.4 to 1.2 s, except that Music first reports
+  the old position and then, for about 0.1 s, one that runs on from the target
+  before it stands still there. `seek.early` drops both.
 
 ### Catalog playback
 

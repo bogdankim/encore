@@ -2,6 +2,7 @@ package player
 
 import (
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -219,8 +220,15 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 		if !p.start.waiting && !p.liveLocked() && resumes(prev, np) {
 			p.start = start{waiting: true, resumed: true} // a media key, or Music itself
 		}
-		p.start.see(np)
-		p.rebase(now)
+		if sk := p.start.seek; sk != nil && (np.Track == nil || np.Track.PID != sk.pid) {
+			p.start = start{} // Music moved on to another track
+		}
+		if p.start.seek.early(np) {
+			p.start.pid = ""
+		} else {
+			p.start.see(np)
+			p.rebase(now)
+		}
 	}
 	if np.Shuffle {
 		// Someone turned on Music's shuffle (Music.app, Control Center). Take it
@@ -287,9 +295,44 @@ func (p *Player) observePlayer(np bridge.NowPlaying) {
 // HomePod takes 0.1 to 1.5 s to sound again.
 type start struct {
 	waiting bool
-	resumed bool    // after a pause, not a new track
+	resumed bool    // after a pause or a seek, not a new track
+	seek    *seek   // the seek it waits for, nil for none
 	pid     string  // the track last reported playing, "" for none yet
 	at      float64 // its position then
+}
+
+// seek is a jump within a playing track. The speaker goes quiet for 0.4 to 1.2 s
+// then. Music reports the old position for a moment, for about 0.1 s one that
+// runs on from the target, and then the target until the music is back, some
+// milliseconds before the target at first.
+type seek struct {
+	to   float64
+	pid  string    // the track, as Music names it
+	done time.Time // when the call returned, zero before that
+}
+
+const (
+	seekSlack   = 0.2                    // how far before the target a position still belongs to the seek, s
+	seekLag     = 0.1                    // how far the music is behind a clock that ran on from the target, at least, s
+	seekFalseIn = 500 * time.Millisecond // a position without that lag is false this soon after the seek
+)
+
+// early reports whether np says nothing about the music after the seek yet.
+// After holdFor every report counts, in case Music didn't do as told.
+func (sk *seek) early(np bridge.NowPlaying) bool {
+	if sk == nil {
+		return false
+	}
+	since := time.UnixMilli(np.At).Sub(sk.done)
+	switch {
+	case sk.done.IsZero() || since < 0:
+		return true
+	case since >= holdFor:
+		return false
+	case np.Position < sk.to-seekSlack:
+		return true
+	}
+	return since < seekFalseIn && since.Seconds()-(np.Position-sk.to) < seekLag
 }
 
 // see takes a report from after the start.
@@ -436,6 +479,9 @@ func (p *Player) musicNext() int {
 // rebase takes the position from the last report.
 func (p *Player) rebase(now time.Time) {
 	sec := p.np.Position
+	if sk := p.start.seek; sk != nil && math.Abs(sec-sk.to) < seekSlack {
+		sec = sk.to // not back by the few milliseconds Music starts before it
+	}
 	if p.np.State == bridge.Playing && p.np.At > 0 && !p.start.waiting {
 		if lag := now.UnixMilli() - p.np.At; lag > 0 && lag < 5000 {
 			sec += float64(lag) / 1000

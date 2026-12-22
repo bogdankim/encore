@@ -51,6 +51,7 @@ enum PlayerHandlers {
 
     command("player.seek") { p in
       try music.seek(to: max(0, try p.double("seconds")))
+      monitor.watchSeek()
     }
     command("player.volume") { p in
       let volume = max(0, min(100, try p.int("volume")))

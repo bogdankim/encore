@@ -470,9 +470,14 @@ func TestPositionInterpolation(t *testing.T) {
 	if pos := r.p.Position(); pos != 50*time.Second {
 		t.Fatalf("position after seek %v", pos)
 	}
+	r.flush()
+	r.clock.Advance(400 * time.Millisecond)
+	r.playing(ts[0].PID, 50)
+	r.clock.Advance(100 * time.Millisecond)
+	r.playing(ts[0].PID, 50.1)
 	r.clock.Advance(time.Second)
-	if pos := r.p.Position(); pos != 51*time.Second {
-		t.Fatalf("position a second after seek %v", pos)
+	if pos := r.p.Position(); pos != 51100*time.Millisecond {
+		t.Fatalf("position a second after it moved on %v", pos)
 	}
 }
 

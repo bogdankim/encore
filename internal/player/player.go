@@ -97,8 +97,9 @@ type Snapshot struct {
 	// moves. Position stands still then: Music reports a track, even as
 	// playing, before it can be heard.
 	Starting bool
-	// Resuming is set from the end of a pause until Music's position moves.
-	// Position stands still then too: a speaker takes a moment to sound again.
+	// Resuming is set from the end of a pause, or a seek while playing, until
+	// Music's position moves. Position stands still then too: a speaker takes a
+	// moment to sound again.
 	Resuming bool
 	// NoReports is set while Music should be playing but hasn't answered for
 	// silentAfter. The position stands still then: we no longer know it.
@@ -548,13 +549,40 @@ func (p *Player) seekLocked(sec float64) {
 	if dur := p.durationLocked().Seconds(); dur > 0 {
 		sec = min(sec, dur)
 	}
+	waits := p.pending == nil && (!p.start.waiting || p.start.resumed) &&
+		p.np.Track != nil && p.stateLocked(now) == bridge.Playing
 	p.base, p.baseAt = sec, now
-	p.posHold = now.Add(holdFor)
-	p.start.pid = "" // positions from before the seek say nothing about movement
+	if !waits {
+		p.posHold = now.Add(holdFor)
+		p.start.pid = "" // positions from before the seek say nothing about movement
+		p.push(job{
+			key:     keySeek,
+			timeout: bridge.DefaultTimeout,
+			run:     func(ctx context.Context) error { return p.client.Seek(ctx, sec) },
+		})
+		return
+	}
+	sk := &seek{to: sec, pid: p.np.Track.PID}
+	p.start = start{waiting: true, resumed: true, seek: sk}
+	p.posHold = time.Time{} // the reports say when the music is back
 	p.push(job{
 		key:     keySeek,
 		timeout: bridge.DefaultTimeout,
 		run:     func(ctx context.Context) error { return p.client.Seek(ctx, sec) },
+		done: func(err error) {
+			defer p.lock()()
+			if err != nil {
+				p.setErr(humanize(err))
+			}
+			if p.start.seek != sk {
+				return
+			}
+			if err != nil {
+				p.start = start{}
+				return
+			}
+			sk.done = p.clock.Now()
+		},
 	})
 }
 
