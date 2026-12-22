@@ -31,3 +31,18 @@ import Testing
   let second = w.heard(state: "playing", pid: "A", position: 0.25)
   #expect(!first && second)
 }
+
+// Right after a seek the position runs on from the new spot, then stands still
+// there until the speaker sounds: neither ends the watch.
+@Test func seekWaitsPastTheFalseStart() {
+  var w = StartWatch(before: nil, at: 0, deafFor: StartWatch.falseAfterSeek)
+  let start = DispatchTime.now()
+  let reads: [(Int, Double, Bool)] = [
+    (40, 130.04, false), (115, 130.115, false), (210, 130, false), (285, 130, false), (450, 130, false),
+    (525, 129.98, false), (600, 130.05, true),
+  ]
+  for (ms, position, want) in reads {
+    let heard = w.heard(state: "playing", pid: "A", position: position, now: start + .milliseconds(ms))
+    #expect(heard == want, "\(ms) ms")
+  }
+}

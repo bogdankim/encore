@@ -31,7 +31,7 @@ final class PlayerMonitor: @unchecked Sendable {
   /// Set from a play, next or previous until the new track is heard.
   private var startWatch: StartWatch?
   private var startSeq = 0
-  /// `startWatch` waits for the music to come back after a pause.
+  /// `startWatch` waits for the music to come back after a pause or a seek.
   private var resumeWatch = false
   /// The last event sent, without `at`, to drop exact repeats while not playing.
   private var lastEmitted: NSDictionary?
@@ -290,9 +290,15 @@ final class PlayerMonitor: @unchecked Sendable {
   }
 
   /// The current track plays on after a pause: read often until it is heard.
-  private func watchResume() {
-    watch(StartWatch(before: nil, at: 0), every: StartWatch.everyOnResume, giveUp: StartWatch.giveUpOnResume)
+  private func watchResume(deafFor: TimeInterval = 0) {
+    watch(StartWatch(before: nil, at: 0, deafFor: deafFor), every: StartWatch.everyOnResume, giveUp: StartWatch.giveUpOnResume)
     resumeWatch = true
+  }
+
+  /// The playing track jumped: the same. A track that is only starting is watched already.
+  func watchSeek() {
+    guard lastState == "playing", startWatch == nil || resumeWatch else { return }
+    watchResume(deafFor: StartWatch.falseAfterSeek)
   }
 
   private func watch(_ start: StartWatch, every: Int, giveUp: TimeInterval) {
