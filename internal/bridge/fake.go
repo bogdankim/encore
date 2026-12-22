@@ -44,6 +44,7 @@ type Fake struct {
 	repeat   RepeatMode
 	devices  []AirPlayDevice
 	lastEmit time.Time
+	resumed  time.Time // when Play last ended a pause
 	// noReconnect is auto-reconnect off (see DropAirPlayRoute).
 	noReconnect bool
 
@@ -169,8 +170,8 @@ func (f *Fake) run() {
 
 // Tick advances playback to the clock and emits a PlayerEvent when the track
 // changed or a second has passed since the last one while playing. In the
-// first second of a track every Tick does, as the bridge reports more often
-// after a start.
+// first second of a track or after a pause every Tick does, as the bridge
+// reports more often then.
 func (f *Fake) Tick() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -179,7 +180,7 @@ func (f *Fake) Tick() {
 	}
 	now := f.now()
 	changed := f.advance(now)
-	if changed || (f.state == Playing && (now.Sub(f.lastEmit) >= time.Second || f.position(now) < 1)) {
+	if changed || (f.state == Playing && (now.Sub(f.lastEmit) >= time.Second || f.position(now) < 1 || now.Sub(f.resumed) < time.Second)) {
 		f.emit(now)
 	}
 }
@@ -400,7 +401,7 @@ func (f *Fake) Pause(ctx context.Context) error {
 func (f *Fake) play(now time.Time) {
 	switch f.state {
 	case Paused:
-		f.state, f.posAt = Playing, now
+		f.state, f.posAt, f.resumed = Playing, now, now
 	case Stopped:
 		f.begin(now)
 	}

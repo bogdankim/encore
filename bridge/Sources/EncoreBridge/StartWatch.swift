@@ -4,10 +4,14 @@ import Foundation
 /// track before that: stopped, then paused, then playing with the position
 /// standing still. encore holds its clock and the lyrics until the position
 /// moves, so right after a start the player is read every `every` ms rather
-/// than once a second.
+/// than once a second. The same goes for a track that plays on after a pause: a
+/// HomePod takes 0.1 to 1.5 s to sound again.
 struct StartWatch {
   static let every = 150
   static let giveUp: TimeInterval = 12
+  /// After a pause the wait is short, and each read late is lyrics late.
+  static let everyOnResume = 75
+  static let giveUpOnResume: TimeInterval = 5
 
   /// What played before the start: Music goes on reporting it for a while.
   let before: String?

@@ -182,6 +182,25 @@ func TestLyricsWordsWaitForTheMusic(t *testing.T) {
 	}
 }
 
+// On resume the words stay just as they were while paused, lead included, until
+// the music is back.
+func TestLyricsWordsStandStillOnResume(t *testing.T) {
+	fx := newLyricsFixture(t, wordsLRC)
+	fx.svc.WordLead = 100 * time.Millisecond
+	p := newLyricsPane(fx.svc).(*lyricsPane)
+	fx.load(p.v)
+	fx.c.TrueColor = true
+	fx.atWord(1650 * time.Millisecond)
+	fx.c.Player.NowPlaying.State = bridge.Paused
+	paused := p.Render(40, 12, fx.c)
+	fx.c.Player.NowPlaying.State = bridge.Playing
+	fx.c.Player.Resuming = true
+	fx.c.Now = fx.c.Now.Add(200 * time.Millisecond) // between two snapshots
+	if out := p.Render(40, 12, fx.c); out != paused {
+		t.Errorf("the words moved before the music:\n%q\nwant %q", out, paused)
+	}
+}
+
 func TestLyricsWordsSteps(t *testing.T) {
 	fx := newLyricsFixture(t, wordsLRC)
 	p := newLyricsPane(fx.svc).(*lyricsPane)
